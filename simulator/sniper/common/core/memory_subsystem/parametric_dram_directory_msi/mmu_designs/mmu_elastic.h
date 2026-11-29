@@ -16,6 +16,9 @@
 #include <array>
 #include <unordered_map>
 
+#define BASE_PAGE_SIZE 12
+#define HUGE_PAGE_SIZE 21
+
 namespace ParametricDramDirectoryMSI
 {
 	
@@ -31,6 +34,9 @@ namespace ParametricDramDirectoryMSI
 
 		// The TLB hierarchy for this MMU - gets instantiated in instantiateTLBSubsystem()
 		ElasticTLBHierarchy *tlb_subsystem;
+
+		//Global map to track 2m pages
+		std::map<IntPtr, std::bitset<512>> global_tracker;
 
 		// The metadata table for this MMU - gets instantiated in instantiateMetadataTable()
 		// This is useful for ARM-type architectures with tagged memory support
@@ -155,6 +161,16 @@ namespace ParametricDramDirectoryMSI
 
 		} translation_stats;
 
+
+		IntPtr getHugeToElasticPPN(IntPtr offset, IntPtr PPN, IntPtr elastic_page_size);
+		IntPtr getElasticToHugePPN(IntPtr elastic_ppn);
+
+		//helpers
+		IntPtr getHugePageStartVPN(IntPtr access_address);
+		int getElasticOffset(IntPtr access_address, IntPtr elastic_page_size);
+
+		//TLB shootdown
+		void doTLBShootdown(IntPtr address);
 
 		
 	public:

@@ -57,6 +57,9 @@ namespace ParametricDramDirectoryMSI
                     int *page_size_list = (int *)malloc(sizeof(int) * (page_sizes));
                     bool allocate_on_miss = Sim()->getCfg()->getBool("perf_model/" + mmu_name + "/tlb_level_" + levelString + "/tlb" + tlbIndexString + "/allocate_on_miss");
                     bool is_elastic = Sim()->getCfg()->getBool("perf_model/" + mmu_name + "/tlb_level_" + levelString + "/tlb" + tlbIndexString + "/elastic");
+                    bool track_utility = Sim()->getCfg()->getBool("perf_model/" + mmu_name + "/tlb_level_" + levelString + "/tlb" + tlbIndexString + "/track_utility");
+                    int track_bits = Sim()->getCfg()->getInt("perf_model/" + mmu_name + "/tlb_level_" + levelString + "/tlb" + tlbIndexString + "/track_bits");
+                    int track_lives = Sim()->getCfg()->getInt("perf_model/" + mmu_name + "/tlb_level_" + levelString + "/tlb" + tlbIndexString + "/track_lives");
 
                     ComponentLatency latency = ComponentLatency(core ? core->getDvfsDomain() : Sim()->getDvfsManager()->getGlobalDomain(DvfsManager::DvfsGlobalDomain::DOMAIN_GLOBAL_DEFAULT), Sim()->getCfg()->getInt("perf_model/" + mmu_name + "/tlb_level_" + levelString + "/tlb" + tlbIndexString + "/access_latency"));
 
@@ -67,7 +70,7 @@ namespace ParametricDramDirectoryMSI
                     String tlbname = String(tlbName.begin(), tlbName.end());
                     String full_name = mmu_name + "_" + tlbname;
 
-                    ElasticTLB *tlb = new ElasticTLB(full_name, tlbconfigstring, core ? core->getId() : 0, latency, size, assoc, page_size_list, page_sizes, type, allocate_on_miss, is_elastic);
+                    ElasticTLB *tlb = new ElasticTLB(full_name, tlbconfigstring, core ? core->getId() : 0, latency, size, assoc, page_size_list, page_sizes, type, allocate_on_miss, is_elastic, track_utility, track_bits, track_lives);
 
                     tlbLevels[level - 1].push_back(tlb);
                     free(page_size_list);
@@ -133,7 +136,7 @@ namespace ParametricDramDirectoryMSI
 
                         ComponentLatency latency = ComponentLatency(core->getDvfsDomain(), Sim()->getCfg()->getInt("perf_model/" + mmu_name + "/tlb_prefetch/pq" + pqIndexString + "/access_latency"));
                         int assoc = Sim()->getCfg()->getInt("perf_model/" + mmu_name + "/tlb_prefetch/pq" + pqIndexString + "/assoc");
-                        ElasticTLB *pq = new ElasticTLB(pqname, pqconfigstring, core->getId(), latency, size, assoc, page_size_list, page_size_count, type, false, false, true, prefetchers, number_of_prefetchers);
+                        ElasticTLB *pq = new ElasticTLB(pqname, pqconfigstring, core->getId(), latency, size, assoc, page_size_list, page_size_count, type, false, false, false, 15, 1, true, prefetchers, number_of_prefetchers);
 
                         std::cout << "[TLB] Created TLB Prefetch Queue of size: " << size << " for PQ " << pqIndex << std::endl;
                         std::cout << "[TLB] PQ Properties - Size: " << size << ", Assoc: " << assoc << ", Page Size Count: " << page_size_count << std::endl;

@@ -119,7 +119,7 @@ namespace ParametricDramDirectoryMSI
         std::cout << "[MMU] Initializing MMU for core " << core->getId() << std::endl;
         
         // Initialize centralized logging
-        mmu_log = new SimLog("MMU", core->getId(), DEBUG_MMU);
+        mmu_log = new SimLog("MMU", core->getId(), DEBUG_ELASTIC_MMU);
         mmu_log->log("Initializing MMU for core " + std::to_string(core->getId()));
 
         // Initialize CSV logs for detailed per-page analysis
@@ -244,6 +244,18 @@ namespace ParametricDramDirectoryMSI
     void MemoryManagementUnitElastic::instantiateTLBSubsystem()
     {
         tlb_subsystem = new ElasticTLBHierarchy(name, core, memory_manager, shmem_perf_model);
+
+        //not needed at the moment, as cache is not initialized
+        /*const ElasticTLBSubsystem& tlbs = tlb_subsystem->getTLBSubsystem();
+        for (UInt32 j = 0; j < tlbs[0].size(); j++)
+        {
+            bool isElastic = tlbs[0][j]->isElastic();
+            if (isElastic)
+            {
+                //initialize global 2m tracker here
+                break;
+            }
+        }*/
 
         // Page Size Prediction configuration
         page_size_prediction_enabled = Sim()->getCfg()->getBool("perf_model/" + name + "/page_size_prediction_enabled");
@@ -550,6 +562,9 @@ namespace ParametricDramDirectoryMSI
         int hit_level = -1;                      // Level where hit occurred (-1 = miss)
         int page_size = -1;                      // Page size: 12 for 4KB, 21 for 2MB
         IntPtr ppn_result = 0;                   // Physical Page Number result
+        CacheBlockInfo *recalib_block_info = NULL;
+        bool lookup_currTLB = true;
+        IntPtr recalib_ppn = 0;
 
         // Page Size Prediction: Predict 4KB vs 2MB before L2 lookup
         // This allows parallel L2 TLB bank access in hardware
@@ -591,7 +606,52 @@ namespace ParametricDramDirectoryMSI
                     bool tlb_stores_data = !(tlbs[i][j]->getType() == TLBtype::Instruction);
                     if (tlb_stores_data)
                     {
-                        tlb_block_info = tlbs[i][j]->lookup(address, time, count, lock, eip, modeled, count, page_table, false /* data */);
+                        bool isElasticTLB = tlbs[i][j]->isElastic();
+                        if (isElasticTLB)
+                        {
+                            //elasticTLB - do smart lookup
+                            IntPtr hugepageVPN = getHugePageStartVPN(address);
+                            int elastic_page_size = tlbs[i][j]->getOptimalPageSize(0);
+                            int elastic_offset = getElasticOffset(address, elastic_page_size);
+                            if (global_tracker[hugepageVPN].test(elastic_offset))
+                            {
+                                //elastic hit - same offset hit
+                                mmu_log->detailed("elastic hit");
+                                lookup_currTLB = true;
+                            }
+                            else if (global_tracker[hugepageVPN].any())
+                            {
+                                //recalib hit - different offset hit
+                                mmu_log->detailed("need to recalculate");
+                                int shift = HUGE_PAGE_SIZE - elastic_page_size;
+                                int available_offset = global_tracker[hugepageVPN]._Find_first();
+                                IntPtr newVPN = hugepageVPN | (available_offset << elastic_page_size);
+                                mmu_log->detailed("address " + mmu_log->hex(address) + " hugepageVPN " + mmu_log->hex(hugepageVPN) + " current offset " + mmu_log->hex(elastic_offset) + " offset in map " + mmu_log->hex(available_offset) + " new address " + mmu_log->hex(newVPN));
+                                recalib_block_info = tlbs[i][j]->lookup(newVPN, time, count, lock, eip, modeled, count, page_table, false);
+                                if (recalib_block_info) //hit on available offset
+                                {
+                                    mmu_log->detailed("recalib hit on alternate offset");
+                                    //recalculate ppn and update tlb_block_info
+                                    recalib_ppn = recalib_block_info->getPPN();
+                                    mmu_log->detailed("recalculating with " + mmu_log->hex(recalib_ppn) + " page size " + std::to_string(recalib_block_info->getPageSize()));
+                                    recalib_ppn = getElasticToHugePPN(recalib_ppn);
+                                    recalib_ppn = getHugeToElasticPPN(elastic_offset, recalib_ppn, elastic_page_size);
+                                    mmu_log->detailed("recalibrated ppn " + mmu_log->hex(recalib_ppn));
+                                    tlb_block_info = recalib_block_info;
+                                    lookup_currTLB = false;
+                                }
+                            }
+                            else
+                            {
+                                //miss
+                                mmu_log->detailed("elastic miss");
+                                lookup_currTLB = true;
+                            }
+                        }
+                        if (lookup_currTLB)
+                        {
+                            tlb_block_info = tlbs[i][j]->lookup(address, time, count, lock, eip, modeled, count, page_table, false /* data */);
+                        }
                         if (tlb_block_info != NULL)  // TLB HIT!
                         {
                             tlb_block_info_hit = tlb_block_info;
@@ -674,6 +734,10 @@ namespace ParametricDramDirectoryMSI
             // (skip if already set by perfect L2 TLB path)
             if (tlb_block_info_hit != NULL) {
                 ppn_result = tlb_block_info_hit->getPPN();
+                if (!lookup_currTLB)
+                {
+                    ppn_result = recalib_ppn;
+                }
                 page_size = tlb_block_info_hit->getPageSize();
             }
 
@@ -861,7 +925,7 @@ namespace ParametricDramDirectoryMSI
 
         // Only perform PTW on TLB miss
         if (!hit)
-        {   
+        {
             // Record time before PTW for latency calculation
             SubsecondTime time_for_pt = shmem_perf_model->getElapsedTime(ShmemPerfModel::_USER_THREAD);
 
@@ -1036,6 +1100,11 @@ namespace ParametricDramDirectoryMSI
             mmu_log->debug("New time after charging PTW completion: " + 
                           std::to_string(shmem_perf_model->getElapsedTime(ShmemPerfModel::_USER_THREAD).getNS()) + "ns");
 
+            if (had_page_fault && page_size == 21)
+            {
+                //do TLB shootdown
+                doTLBShootdown(address);
+            }
         }
 
 
@@ -1068,7 +1137,7 @@ namespace ParametricDramDirectoryMSI
 
         // Track evicted translations for cascade allocation to higher levels
         // Map: level → vector of evicted translations
-        std::map<int, vector<EvictedTranslation>> evicted_translations;
+        std::map<int, vector<ElasticEvictedTranslation>> evicted_translations;
 
         // Determine how many levels to allocate to
         // NOTE: We iterate through ALL levels. The PQ is at the same level as L2 TLB,
@@ -1100,25 +1169,33 @@ namespace ParametricDramDirectoryMSI
                     // Try to allocate each evicted translation
                     for (UInt32 k = 0; k < evicted_translations[i - 1].size(); k++)
                     {
-                        const EvictedTranslation& evicted = evicted_translations[i - 1][k];
+                        const ElasticEvictedTranslation& evicted = evicted_translations[i - 1][k];
                         mmu_log->detailed("Evicted Translation: " + mmu_log->hex(evicted.address));
                         
                         IntPtr evicted_address = evicted.address;
                         int evicted_page_size = evicted.page_size;
                         IntPtr evicted_ppn = evicted.ppn;
+                        bool fromElastic = evicted.isElastic;
                         
                         // Only allocate if TLB supports this page size
-                        if (alloc_tlbs[i][j]->supportsPageSize(evicted_page_size))
+                        if (alloc_tlbs[i][j]->supportsPageSize(evicted_page_size) || fromElastic) //if fromElastic, then insert
                         {
                             mmu_log->detailed("Allocating evicted entry in TLB: Level=" + std::to_string(i) + 
                                            " Index=" + std::to_string(j));
+
+                            if (fromElastic)
+                            {
+                                evicted_ppn = getElasticToHugePPN(evicted_ppn);
+                                evicted_page_size = alloc_tlbs[i][j]->getOptimalPageSize(evicted_page_size);
+                                mmu_log->detailed(std::string("insert from elastic tlb eviction"));
+                            }
 
                             result = alloc_tlbs[i][j]->allocate(evicted_address, time, count, lock, evicted_page_size, evicted_ppn, false /* not self_alloc */, instruction);
 
                             // If allocation caused another eviction, track it for next level
                             if (result.evicted)
                             {
-                                evicted_translations[i].emplace_back(result.address, result.page_size, result.ppn);
+                                evicted_translations[i].emplace_back(result.address, result.page_size, result.ppn, false);
 #if ENABLE_MMU_CSV_LOGS
                                 if (count && (i == tlb_levels - 1))
                                 {
@@ -1141,15 +1218,36 @@ namespace ParametricDramDirectoryMSI
                 
                 if (alloc_tlbs[i][j]->supportsPageSize(page_size) && alloc_tlbs[i][j]->getAllocateOnMiss() && (!hit || hit_level > i))
                 {
+                    int insertion_page_size = page_size;
+                    IntPtr ppn_2m = ppn_result;
                     mmu_log->detailed(std::string(alloc_tlbs[i][j]->getName().c_str()) + " supports page size " + std::to_string(page_size));
+                    bool isElasticTLB = alloc_tlbs[i][j]->isElastic();
+                    if (isElasticTLB)
+                    {
+                        //elastic TLB
+                        insertion_page_size = alloc_tlbs[i][j]->getOptimalPageSize(page_size);
+                        int elastic_offset = getElasticOffset(address, insertion_page_size);
+                        IntPtr hugepageVPN = getHugePageStartVPN(address);
+                        //change ppn
+                        ppn_result = getHugeToElasticPPN(elastic_offset, ppn_result, insertion_page_size);
+                        mmu_log->detailed("elastic details: address " + mmu_log->hex(address) + " 2m PPN " + mmu_log->hex(ppn_2m) + " elastic ppn " + mmu_log->hex(ppn_result) + " hugepage start " + mmu_log->hex(hugepageVPN) + " elastic offset " + mmu_log->hex(elastic_offset));
+                        global_tracker[hugepageVPN].set(elastic_offset);
+                        if (recalib_block_info)
+                        {
+                            if (ppn_result != recalib_block_info->getPPN())
+                            {
+                                mmu_log->detailed("recalib wrong");
+                            }
+                        }
+                    }
                     mmu_log->detailed("Allocating in TLB: Level=" + std::to_string(i) + " Index=" + std::to_string(j) + 
-                                    " PageSize=" + std::to_string(page_size) + " VPN=" + mmu_log->hex(address >> page_size));
+                                    " PageSize=" + std::to_string(insertion_page_size) + " VPN=" + mmu_log->hex(address >> page_size) + " PPN=" + mmu_log->hex(ppn_result));
                     TLBAllocResult result;
 
-                    result = alloc_tlbs[i][j]->allocate(address, time, count, lock, page_size, ppn_result, false /* not self_alloc */, instruction);
+                    result = alloc_tlbs[i][j]->allocate(address, time, count, lock, insertion_page_size, ppn_result, false /* not self_alloc */, instruction);
                     if (result.evicted)
                     {
-                        evicted_translations[i].emplace_back(result.address, result.page_size, result.ppn);
+                        evicted_translations[i].emplace_back(result.address, result.page_size, result.ppn, isElasticTLB);
                         // Notify subclasses (Victima fires a background leaf fetch).
                         onTLBLevelEviction(i, result.address, result.page_size, result.ppn, eip, lock, instruction);
 #if ENABLE_MMU_CSV_LOGS
@@ -1159,6 +1257,17 @@ namespace ParametricDramDirectoryMSI
                             last_eviction_index[evicted_page_number] = translation_index;
                         }
 #endif
+                    }
+                    if (isElasticTLB)
+                    {
+                        //again change
+                        ppn_result = ppn_2m;
+                        if (result.evicted)
+                        {
+                            IntPtr evicted_hugepageVPN = getHugePageStartVPN(result.address);
+                            int evicted_elastic_offset = getElasticOffset(result.address, result.page_size);
+                            global_tracker[evicted_hugepageVPN].reset(evicted_elastic_offset);
+                        }
                     }
                 }
 
@@ -1275,16 +1384,19 @@ namespace ParametricDramDirectoryMSI
             IntPtr pa_page = final_physical_address & ~(page_size_bytes - 1);
 
             // Check 1: Same VA should always map to same PA
+            mmu_log->detailed(std::string("va_to_pa_map["+mmu_log->hex(va_page)+"]=")+mmu_log->hex(pa_page));
             auto va_it = va_to_pa_map.find(va_page);
             if (va_it != va_to_pa_map.end())
             {
                 if (va_it->second != pa_page)
                 {
+                    mmu_log->detailed(std::string("sanity error, mapped to different PAs"));
                     sanity_check_violations++;
                     std::cerr << "[MMU SANITY ERROR] Core " << core->getId()
                               << " VA=0x" << std::hex << va_page
                               << " mapped to different PAs! Previous=0x" << va_it->second
-                              << " Current=0x" << pa_page << std::dec << std::endl;
+                              << " Current=0x" << pa_page << std::dec
+                              << "page size is " << page_size << std::endl;
                     assert(false && "VA-PA mapping inconsistency detected!");
                 }
             }
@@ -1295,11 +1407,13 @@ namespace ParametricDramDirectoryMSI
             }
 
             // Check 2: Each PA should be assigned to only one VA
+            mmu_log->detailed(std::string("pa_to_va_map["+mmu_log->hex(pa_page)+"]=")+mmu_log->hex(va_page));
             auto pa_it = pa_to_va_map.find(pa_page);
             if (pa_it != pa_to_va_map.end())
             {
                 if (pa_it->second != va_page)
                 {
+                    mmu_log->detailed(std::string("sanity error, assigned multiple PAs"));
                     sanity_check_violations++;
                     std::cerr << "[MMU SANITY ERROR] Core " << core->getId()
                               << " PA=0x" << std::hex << pa_page
@@ -1316,6 +1430,55 @@ namespace ParametricDramDirectoryMSI
         }
 
         return final_physical_address;
+    }
+
+    IntPtr MemoryManagementUnitElastic::getHugeToElasticPPN(IntPtr elastic_offset, IntPtr PPN, IntPtr elastic_page_size)
+    {
+        int shift = elastic_page_size - BASE_PAGE_SIZE;
+        IntPtr ppn_elastic = PPN >> shift;
+        ppn_elastic |= elastic_offset;
+        ppn_elastic <<= shift;
+        return ppn_elastic;
+    }
+
+    IntPtr MemoryManagementUnitElastic::getElasticToHugePPN(IntPtr elastic_ppn)
+    {
+        return elastic_ppn & (~((1UL << 9) - 1));
+    }
+
+    //helper functions
+    IntPtr MemoryManagementUnitElastic::getHugePageStartVPN(IntPtr access_address)
+    {
+        return access_address & ~0x1fffff;
+    }
+
+    int MemoryManagementUnitElastic::getElasticOffset(IntPtr access_address, IntPtr elastic_page_size)
+    {
+        int num_bits_needed = HUGE_PAGE_SIZE - elastic_page_size;
+        int mask = (1UL << num_bits_needed) - 1;
+        return (access_address >> elastic_page_size) & mask;
+    }
+
+    void MemoryManagementUnitElastic::doTLBShootdown(IntPtr address)
+    {
+        int base_page_size = 12;
+        const ElasticTLBSubsystem& tlbs = tlb_subsystem->getTLBSubsystem();
+
+        for (UInt32 i = 0; i < tlbs.size(); i++)
+        {
+            for (UInt32 j = 0; j < tlbs[i].size(); j++)
+            {
+                if (tlbs[i][j]->supportsPageSize(base_page_size))
+                {
+                    IntPtr hugepageVPN = getHugePageStartVPN(address);
+                    for (UInt16 k = 0; k < 512; k++)
+                    {
+                        IntPtr curr_page = hugepageVPN | (k << base_page_size);
+                        tlbs[i][j]->invalidate(curr_page, base_page_size);
+                    }
+                }
+            }
+        }
     }
 
 // ============================================================================

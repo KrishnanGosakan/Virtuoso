@@ -21,11 +21,10 @@
 #include "debug_config.h"
 #include <cstdlib>
 
-
 namespace ParametricDramDirectoryMSI
 {
 
-    ElasticTLB::ElasticTLB(String name, String cfgname, core_id_t core_id, ComponentLatency access_latency, UInt32 num_entries, UInt32 associativity, int *page_size_list, int page_sizes, String tlb_type, bool allocate_on_miss, bool elastic, bool prefetch, TLBPrefetcherBase **tpb, int _number_of_prefetchers, int _max_prefetch_count)
+    ElasticTLB::ElasticTLB(String name, String cfgname, core_id_t core_id, ComponentLatency access_latency, UInt32 num_entries, UInt32 associativity, int *page_size_list, int page_sizes, String tlb_type, bool allocate_on_miss, bool elastic, bool track_utility, int track_bits, int track_lives, bool prefetch, TLBPrefetcherBase **tpb, int _number_of_prefetchers, int _max_prefetch_count)
         : m_size(num_entries),
           m_core_id(core_id),
           m_name(name),
@@ -34,6 +33,9 @@ namespace ParametricDramDirectoryMSI
           m_num_sets(num_entries / associativity),
           entry_size(1L << 3),
           m_isElastic(elastic),
+          m_trackUtility(track_utility),
+          m_trackBits(track_bits),
+          m_maxLives(track_lives),
           m_cache(name + "_cache",
                   cfgname,
                   core_id, num_entries / associativity,
@@ -57,8 +59,8 @@ namespace ParametricDramDirectoryMSI
           max_prefetch_count(_max_prefetch_count),
           m_access_latency(access_latency)
     {
-        // Initialize SimLog for TLB (uses DEBUG_TLB flag)
-        tlb_log = new SimLog(m_name.c_str(), core_id, DEBUG_TLB);
+        // Initialize SimLog for TLB (uses DEBUG_ELASTIC_TLB flag)
+        tlb_log = new SimLog(m_name.c_str(), core_id, DEBUG_ELASTIC_TLB);
 
 
         LOG_ASSERT_ERROR((num_entries / associativity) * associativity == num_entries, "Invalid TLB configuration: num_entries(%d) must be a multiple of the associativity(%d)", num_entries, associativity);
@@ -72,8 +74,9 @@ namespace ParametricDramDirectoryMSI
                   << " Allocate on miss: " << (m_allocate_miss ? "true" : "false") << " "
                   << " Number of prefetchers: " << number_of_prefetchers << " "
                   << " Access latency: " << m_access_latency.getLatency().getNS() << "ns "
-                  << " Page sizes: " << m_page_sizes << ""
-                  << " Elastic: " << m_isElastic << std::endl;
+                  << " Page sizes: " << m_page_sizes << " "
+                  << " Elastic: " << m_isElastic << " "
+                  << " Track utility: " << m_trackUtility << std::endl;
 
         m_page_size_list = std::unique_ptr<int[]>(new int[m_page_sizes]);
 
@@ -95,6 +98,23 @@ namespace ParametricDramDirectoryMSI
         registerStatsMetric(name, core_id, "misses", &tlb_stats.m_miss);
         registerStatsMetric(name, core_id, "evictions", &tlb_stats.m_eviction);
         registerStatsMetric(name, core_id, "insertions", &tlb_stats.m_insertions);
+        registerStatsMetric(name, core_id, "invalidation", &tlb_stats.m_invalidations);
+        registerStatsMetric(name, core_id, "utilization", &tlb_stats.m_utilized);
+        registerStatsMetric(name, core_id, "util_histo_1", &tlb_stats.m_acc_8lt);
+        registerStatsMetric(name, core_id, "util_histo_2", &tlb_stats.m_acc_16);
+        registerStatsMetric(name, core_id, "util_histo_3", &tlb_stats.m_acc_24);
+        registerStatsMetric(name, core_id, "util_histo_4", &tlb_stats.m_acc_32);
+        registerStatsMetric(name, core_id, "util_histo_5", &tlb_stats.m_acc_40);
+        registerStatsMetric(name, core_id, "util_histo_6", &tlb_stats.m_acc_48);
+        registerStatsMetric(name, core_id, "util_histo_7", &tlb_stats.m_acc_56);
+        registerStatsMetric(name, core_id, "util_histo_8", &tlb_stats.m_acc_64);
+        registerStatsMetric(name, core_id, "util_histo_9", &tlb_stats.m_acc_64p);
+        registerStatsMetric(name, core_id, "utilization_elastic", &tlb_stats.m_utilized_elastic);
+        registerStatsMetric(name, core_id, "util_histo_1_elastic", &tlb_stats.m_acc_1_elastic);
+        registerStatsMetric(name, core_id, "util_histo_2_elastic", &tlb_stats.m_acc_2_elastic);
+        registerStatsMetric(name, core_id, "util_histo_3_elastic", &tlb_stats.m_acc_3_elastic);
+        registerStatsMetric(name, core_id, "util_histo_4_elastic", &tlb_stats.m_acc_4_elastic);
+        registerStatsMetric(name, core_id, "util_histo_5_elastic", &tlb_stats.m_acc_5p_elastic);
 
         // Register instruction vs data breakdown stats for Unified TLBs
         if (tlb_type == "Unified")
@@ -258,6 +278,12 @@ namespace ParametricDramDirectoryMSI
             }
         }
 
+        if (hit && m_trackUtility)
+        {
+            record_access(address);
+            record_access_elastic(address);
+        }
+
         if (hit)
         {
             tlb_stats.m_hit++;
@@ -340,6 +366,15 @@ namespace ParametricDramDirectoryMSI
         if (eviction)
             tlb_log->debug("Evicted ", evict_addr, " from level: ", m_name.c_str(), " with page_size ", page_size);
 
+        if (m_trackUtility)
+        {
+            //reset tracking for evicted addr
+            clear_record(evict_addr);
+            record_access(address);
+            clear_record_elastic(evict_addr);
+            record_access_elastic(address);
+        }
+
         // Notify this TLB's own prefetchers about the evicted victim so they
         // can maintain eviction-aware structures (e.g., the recency list).
         if (eviction && prefetchers != NULL)
@@ -361,6 +396,116 @@ namespace ParametricDramDirectoryMSI
         return TLBAllocResult(eviction, evict_addr, evict_block_info.getPageSize(), evict_block_info.getPPN());
     }
 
+    void ElasticTLB::record_access(IntPtr address)
+    {
+        IntPtr hugepageVPN = getHugePageVPN(address);
+        int hugepageOffset = getHugePageOffset(address);
+        if (m_accessTracker.find(hugepageVPN) == m_accessTracker.end())
+        {
+            m_accessTracker[hugepageVPN].lives = m_maxLives;
+            m_accessTracker[hugepageVPN].access_map.reset();
+        }
+        m_accessTracker[hugepageVPN].access_map.set(hugepageOffset);
+        tlb_log->debug("page " + tlb_log->hex(hugepageVPN) + " accessed offset " + std::to_string(hugepageOffset));
+    }
+
+    void ElasticTLB::clear_record(IntPtr address)
+    {
+        IntPtr hugepageVPN = getHugePageVPN(address);
+        m_accessTracker[hugepageVPN].lives--;
+        if (m_accessTracker[hugepageVPN].lives == 0)
+        {
+            int cur_acc_count = m_accessTracker[hugepageVPN].access_map.count();
+            tlb_stats.m_utilized += cur_acc_count;
+            m_accessTracker[hugepageVPN].access_map.reset();
+            tlb_log->debug("evicted hugepage " + tlb_log->hex(hugepageVPN) + " had " + std::to_string(cur_acc_count) + " accesses");
+            util_histogram(cur_acc_count);
+            m_accessTracker[hugepageVPN].lives = m_maxLives;
+        }
+    }
+
+    void ElasticTLB::record_access_elastic(IntPtr address)
+    {
+        IntPtr elasticpageVPN = getElasticPageVPN(address);
+        int elasticpageOffset = getElasticPageOffset(address);
+        m_accessTracker_elastic[elasticpageVPN].set(elasticpageOffset);
+        tlb_log->debug("elastic page " + tlb_log->hex(elasticpageVPN) + " accessed offset " + std::to_string(elasticpageOffset));
+    }
+
+    void ElasticTLB::clear_record_elastic(IntPtr address)
+    {
+        IntPtr elasticpageVPN = getElasticPageVPN(address);
+        int cur_acc_count = m_accessTracker_elastic[elasticpageVPN].count();
+        tlb_stats.m_utilized_elastic += cur_acc_count;
+        m_accessTracker_elastic[elasticpageVPN].reset();
+        tlb_log->debug("evicted elastic page " + tlb_log->hex(elasticpageVPN) + " had " + std::to_string(cur_acc_count) + " accesses");
+        util_histogram_elastic(cur_acc_count);
+    }
+
+    void ElasticTLB::util_histogram(int usage)
+    {
+        if (usage <= 8)
+        {
+            tlb_stats.m_acc_8lt++;
+        }
+        else if (usage <= 16)
+        {
+            tlb_stats.m_acc_16++;
+        }
+        else if (usage <= 24)
+        {
+            tlb_stats.m_acc_24++;
+        }
+        else if (usage <= 32)
+        {
+            tlb_stats.m_acc_32++;
+        }
+        else if (usage <= 40)
+        {
+            tlb_stats.m_acc_40++;
+        }
+        else if (usage <= 48)
+        {
+            tlb_stats.m_acc_48++;
+        }
+        else if (usage <= 56)
+        {
+            tlb_stats.m_acc_56++;
+        }
+        else if (usage <= 64)
+        {
+            tlb_stats.m_acc_64++;
+        }
+        else
+        {
+            tlb_stats.m_acc_64p++;
+        }
+    }
+
+    void ElasticTLB::util_histogram_elastic(int usage)
+    {
+        if (usage == 1)
+        {
+            tlb_stats.m_acc_1_elastic++;
+        }
+        else if (usage == 2)
+        {
+            tlb_stats.m_acc_2_elastic++;
+        }
+        else if (usage == 3)
+        {
+            tlb_stats.m_acc_3_elastic++;
+        }
+        else if (usage == 4)
+        {
+            tlb_stats.m_acc_4_elastic++;
+        }
+        else
+        {
+            tlb_stats.m_acc_5p_elastic++;
+        }
+    }
+
     bool ElasticTLB::invalidate(IntPtr address, int page_size)
     {
         // Use the TLB-specific invalidation method that uses splitAddressTLB
@@ -369,6 +514,7 @@ namespace ParametricDramDirectoryMSI
         if (invalidated)
         {
             tlb_log->debug("Invalidated entry for address ", address, " page_size ", page_size);
+            tlb_stats.m_invalidations++;
         }
         
         return invalidated;
