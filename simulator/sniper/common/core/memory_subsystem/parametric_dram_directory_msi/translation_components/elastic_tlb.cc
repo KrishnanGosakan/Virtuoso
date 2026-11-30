@@ -413,10 +413,10 @@ namespace ParametricDramDirectoryMSI
     {
         IntPtr hugepageVPN = getHugePageVPN(address);
         m_accessTracker[hugepageVPN].lives--;
+        int cur_acc_count = m_accessTracker[hugepageVPN].access_map.count();
+        tlb_stats.m_utilized += cur_acc_count;
         if (m_accessTracker[hugepageVPN].lives == 0)
         {
-            int cur_acc_count = m_accessTracker[hugepageVPN].access_map.count();
-            tlb_stats.m_utilized += cur_acc_count;
             m_accessTracker[hugepageVPN].access_map.reset();
             tlb_log->debug("evicted hugepage " + tlb_log->hex(hugepageVPN) + " had " + std::to_string(cur_acc_count) + " accesses");
             util_histogram(cur_acc_count);
