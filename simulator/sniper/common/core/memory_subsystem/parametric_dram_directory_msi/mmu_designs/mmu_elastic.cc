@@ -245,17 +245,7 @@ namespace ParametricDramDirectoryMSI
     {
         tlb_subsystem = new ElasticTLBHierarchy(name, core, memory_manager, shmem_perf_model);
 
-        //not needed at the moment, as cache is not initialized
-        /*const ElasticTLBSubsystem& tlbs = tlb_subsystem->getTLBSubsystem();
-        for (UInt32 j = 0; j < tlbs[0].size(); j++)
-        {
-            bool isElastic = tlbs[0][j]->isElastic();
-            if (isElastic)
-            {
-                //initialize global 2m tracker here
-                break;
-            }
-        }*/
+        hst_cache = new SpatialTracker(name, core->getId());
 
         // Page Size Prediction configuration
         page_size_prediction_enabled = Sim()->getCfg()->getBool("perf_model/" + name + "/page_size_prediction_enabled");

@@ -8,6 +8,7 @@
 #include "shmem_perf_model.h"
 #include "pagetable.h"
 #include "elastic_tlb_subsystem.h"
+#include "spatial_tracker.h"
 #include "mmu_base.h"
 #include "metadata_table_base.h"
 #include "ptmshrs.h"
@@ -37,6 +38,7 @@ namespace ParametricDramDirectoryMSI
 
 		//Global map to track 2m pages
 		std::map<IntPtr, std::bitset<512>> global_tracker;
+		SpatialTracker *hst_cache;
 
 		// The metadata table for this MMU - gets instantiated in instantiateMetadataTable()
 		// This is useful for ARM-type architectures with tagged memory support
