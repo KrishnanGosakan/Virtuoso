@@ -5,15 +5,24 @@
 class SpatialTrackerEntry
 {
     private:
+        uint8_t m_num_offsets;
+        uint8_t m_valid_offsets;
+    public:
         bool valid;
         IntPtr hugepageVPN;
         std::vector<uint8_t> offsets;
         std::vector<bool> ValidOffset;
         uint32_t lru;
-    public:
+
         SpatialTrackerEntry() {}
         SpatialTrackerEntry(uint8_t num_supported_offsets);
         ~SpatialTrackerEntry() {}
+        void reset_index();
+
+        uint8_t valid_offset_count();
+        int8_t test_offset(uint8_t offset);
+        void add_offset(uint8_t offset);
+        void remove_offset(uint8_t offset);
 };
 
 class SpatialTracker
@@ -23,8 +32,15 @@ class SpatialTracker
         uint32_t m_num_entries;
         uint8_t m_num_offsets;
         std::vector<SpatialTrackerEntry*> m_table;
+
+        void update_age(int32_t current);
+        int32_t find_replacement();
     public:
         SpatialTracker() {}
         SpatialTracker(String mmuName, core_id_t _core_id);
         ~SpatialTracker();
+
+        //access API
+        SpatialTrackerEntry *lookup(IntPtr VPN);
+        void insert(IntPtr VPN);
 };
