@@ -14,6 +14,7 @@ SpatialTrackerEntry::SpatialTrackerEntry(uint8_t num_supported_offsets)
         ValidOffset[index] = false;
         offsets[index] = 0;
     }
+    m_confidence = 0;
 }
 
 void SpatialTrackerEntry::reset_offsets()
@@ -80,6 +81,7 @@ void SpatialTrackerEntry::add_offset(uint8_t offset)
                 ValidOffset[index] = true;
                 offsets[index] = offset;
                 m_valid_offsets++;
+                m_confidence++;
                 break;
             }
         }
@@ -95,6 +97,11 @@ void SpatialTrackerEntry::remove_offset(uint8_t offset)
         offsets[index] = 0;
         m_valid_offsets--;
     }
+}
+
+uint8_t SpatialTrackerEntry::get_confidence()
+{
+    return m_confidence;
 }
 
 SpatialTracker::SpatialTracker(String mmuName, core_id_t _core_id)

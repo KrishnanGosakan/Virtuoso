@@ -7,6 +7,7 @@ class SpatialTrackerEntry
     private:
         uint8_t m_num_offsets;
         uint8_t m_valid_offsets;
+        uint8_t m_confidence;
     public:
         bool valid;
         IntPtr hugepageVPN;
@@ -26,6 +27,7 @@ class SpatialTrackerEntry
         int8_t get_any_offset();
         void add_offset(uint8_t offset);
         void remove_offset(uint8_t offset);
+        uint8_t get_confidence();
 };
 
 class SpatialTracker
