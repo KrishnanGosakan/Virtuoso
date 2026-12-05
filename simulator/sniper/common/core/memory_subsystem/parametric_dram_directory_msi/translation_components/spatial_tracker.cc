@@ -31,6 +31,16 @@ uint8_t SpatialTrackerEntry::valid_offset_count()
     return m_valid_offsets;
 }
 
+bool SpatialTrackerEntry::is_offsets_full()
+{
+    return m_valid_offsets == m_num_offsets;
+}
+
+bool SpatialTrackerEntry::is_offsets_empty()
+{
+    return m_valid_offsets == 0;
+}
+
 int8_t SpatialTrackerEntry::test_offset(uint8_t offset)
 {
     int8_t found_offset = -1;

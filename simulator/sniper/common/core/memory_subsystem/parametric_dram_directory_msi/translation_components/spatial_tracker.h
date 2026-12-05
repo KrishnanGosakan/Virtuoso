@@ -20,6 +20,8 @@ class SpatialTrackerEntry
         void reset_offsets();
 
         uint8_t valid_offset_count();
+        bool is_offsets_full();
+        bool is_offsets_empty();
         int8_t test_offset(uint8_t offset);
         int8_t get_any_offset();
         void add_offset(uint8_t offset);
