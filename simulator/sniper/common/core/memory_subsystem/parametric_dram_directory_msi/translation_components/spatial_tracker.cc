@@ -16,7 +16,7 @@ SpatialTrackerEntry::SpatialTrackerEntry(uint8_t num_supported_offsets)
     }
 }
 
-void SpatialTrackerEntry::reset_index()
+void SpatialTrackerEntry::reset_offsets()
 {
     for (uint8_t index = 0; index < m_num_offsets; index++)
     {
@@ -43,6 +43,20 @@ int8_t SpatialTrackerEntry::test_offset(uint8_t offset)
         }
     }
     return found_offset;
+}
+
+int8_t SpatialTrackerEntry::get_any_offset()
+{
+    int8_t return_offset = -1;
+    for (uint8_t index = 0; index < m_num_offsets; index++)
+    {
+        if (ValidOffset[index])
+        {
+            return_offset = offsets[index];
+            break;
+        }
+    }
+    return return_offset;
 }
 
 void SpatialTrackerEntry::add_offset(uint8_t offset)
@@ -148,7 +162,7 @@ void SpatialTracker::insert(IntPtr VPN)
         //a valid index
         m_table[insertion_index]->valid = true;
         m_table[insertion_index]->hugepageVPN = VPN;
-        m_table[insertion_index]->reset_index();
+        m_table[insertion_index]->reset_offsets();
         update_age(insertion_index);
     }
 }

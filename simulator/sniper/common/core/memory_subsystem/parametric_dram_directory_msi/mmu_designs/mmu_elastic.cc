@@ -1178,6 +1178,9 @@ namespace ParametricDramDirectoryMSI
                                 evicted_ppn = getElasticToHugePPN(evicted_ppn);
                                 evicted_page_size = alloc_tlbs[i][j]->getOptimalPageSize(evicted_page_size);
                                 mmu_log->detailed(std::string("insert from elastic tlb eviction"));
+                                IntPtr evicted_hugepageVPN = getHugePageStartVPN(evicted.address);
+                                int evicted_elastic_offset = getElasticOffset(evicted.address, evicted.page_size);
+                                global_tracker[evicted_hugepageVPN].reset(evicted_elastic_offset);
                             }
 
                             result = alloc_tlbs[i][j]->allocate(evicted_address, time, count, lock, evicted_page_size, evicted_ppn, false /* not self_alloc */, instruction);
@@ -1222,13 +1225,6 @@ namespace ParametricDramDirectoryMSI
                         ppn_result = getHugeToElasticPPN(elastic_offset, ppn_result, insertion_page_size);
                         mmu_log->detailed("elastic details: address " + mmu_log->hex(address) + " 2m PPN " + mmu_log->hex(ppn_2m) + " elastic ppn " + mmu_log->hex(ppn_result) + " hugepage start " + mmu_log->hex(hugepageVPN) + " elastic offset " + mmu_log->hex(elastic_offset));
                         global_tracker[hugepageVPN].set(elastic_offset);
-                        if (recalib_block_info)
-                        {
-                            if (ppn_result != recalib_block_info->getPPN())
-                            {
-                                mmu_log->detailed("recalib wrong");
-                            }
-                        }
                     }
                     mmu_log->detailed("Allocating in TLB: Level=" + std::to_string(i) + " Index=" + std::to_string(j) + 
                                     " PageSize=" + std::to_string(insertion_page_size) + " VPN=" + mmu_log->hex(address >> page_size) + " PPN=" + mmu_log->hex(ppn_result));
@@ -1252,12 +1248,6 @@ namespace ParametricDramDirectoryMSI
                     {
                         //again change
                         ppn_result = ppn_2m;
-                        if (result.evicted)
-                        {
-                            IntPtr evicted_hugepageVPN = getHugePageStartVPN(result.address);
-                            int evicted_elastic_offset = getElasticOffset(result.address, result.page_size);
-                            global_tracker[evicted_hugepageVPN].reset(evicted_elastic_offset);
-                        }
                     }
                 }
 

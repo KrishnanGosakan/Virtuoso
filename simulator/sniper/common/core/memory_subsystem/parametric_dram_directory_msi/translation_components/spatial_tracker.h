@@ -17,10 +17,11 @@ class SpatialTrackerEntry
         SpatialTrackerEntry() {}
         SpatialTrackerEntry(uint8_t num_supported_offsets);
         ~SpatialTrackerEntry() {}
-        void reset_index();
+        void reset_offsets();
 
         uint8_t valid_offset_count();
         int8_t test_offset(uint8_t offset);
+        int8_t get_any_offset();
         void add_offset(uint8_t offset);
         void remove_offset(uint8_t offset);
 };
