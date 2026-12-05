@@ -108,4 +108,8 @@
 #define DEBUG_CHAMPSIM_CACHE        DEBUG_NONE /* 0, 1 or 2 */ // ChampSim instruction cache hits/misses
 #define DEBUG_DYNAMIC_MICROOP       DEBUG_NONE /* 0, 1 or 2 */ // DynamicMicroOp alloc/dealloc and refcount
 
+//Elastic Memory
+#define DEBUG_ELASTIC_TLB DEBUG_NONE
+#define DEBUG_ELASTIC_MMU DEBUG_NONE
+
 // DEBUG_SIFT_READER is defined & used in sift_reader.cc
